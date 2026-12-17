@@ -166,6 +166,7 @@ export function BuildProvider({
 
   const watchdogsRef = useRef<Map<string, ActiveWatchdog>>(new Map());
   const childTimersRef = useRef<Map<BuildSection, Set<number>>>(new Map());
+  const revealHooksRef = useRef<Map<string, () => void>>(new Map());
 
   const onStateChangeRef = useRef(onStateChange);
   onStateChangeRef.current = onStateChange;
@@ -226,6 +227,7 @@ export function BuildProvider({
   const markEntryDone = useCallback(
     (entryId: string, section: BuildSection) => {
       clearEntryWatchdog(entryId);
+      revealHooksRef.current.delete(entryId);
       completedEntriesRef.current.add(entryId);
 
       const remaining = sectionRemainingRef.current.get(section);
@@ -256,6 +258,12 @@ export function BuildProvider({
         } catch {
           // Ignore errors from unmounting nodes
         }
+      }
+
+      const hook = revealHooksRef.current.get(entryId);
+      if (hook) {
+        revealHooksRef.current.delete(entryId);
+        hook();
       }
 
       markEntryDone(entryId, section);
@@ -560,14 +568,19 @@ export function BuildProvider({
 
         if (children && children.length > 0) {
           let parentRevealTriggered = false;
+          let resolveParentReveal!: () => void;
           const parentRevealPromise = new Promise<void>((resolve) => {
-            revealHook = () => {
-              if (!parentRevealTriggered) {
-                parentRevealTriggered = true;
-                resolve();
-              }
-            };
+            resolveParentReveal = resolve;
           });
+          const triggerParentReveal = () => {
+            revealHooksRef.current.delete(entry.id);
+            if (!parentRevealTriggered) {
+              parentRevealTriggered = true;
+              resolveParentReveal();
+            }
+          };
+          revealHook = triggerParentReveal;
+          revealHooksRef.current.set(entry.id, triggerParentReveal);
 
           void parentRevealPromise.then(() => {
             if (completedSectionsRef.current.has(section)) return;
@@ -684,6 +697,7 @@ export function BuildProvider({
     }
 
     flockRef.current?.cancelAll();
+    revealHooksRef.current.clear();
     pendingSectionsRef.current.clear();
     sectionRemainingRef.current.clear();
     activeSectionsRef.current.clear();
@@ -712,6 +726,7 @@ export function BuildProvider({
     }
 
     flockRef.current?.cancelAll();
+    revealHooksRef.current.clear();
     pendingSectionsRef.current.clear();
     sectionRemainingRef.current.clear();
     activeSectionsRef.current.clear();

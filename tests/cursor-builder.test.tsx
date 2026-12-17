@@ -702,4 +702,71 @@ describe("CursorFlock canvas physics & lifecycle", () => {
     expect(node.getAttribute("data-build-revealed")).toBe("true");
     expect(api.completedSections.has("vis")).toBe(true);
   });
+
+  it("dispatches nested children even when a parent draw container is force-revealed by watchdog", async () => {
+    vi.useFakeTimers();
+    const enqueued: CursorTask[] = [];
+
+    function MockFlock() {
+      const { registerFlock } = useBuild();
+      useEffect(() => {
+        return registerFlock({
+          enqueueTasks: (tasks) => enqueued.push(...tasks),
+          cancelTask: () => {},
+          cancelSection: () => {},
+          cancelAll: () => {},
+          skipReveal: () => {},
+          handleVisibilityRestore: () => {},
+        });
+      }, [registerFlock]);
+      return null;
+    }
+
+    let api!: ReturnType<typeof useBuild>;
+    function Probe() {
+      api = useBuild();
+      return null;
+    }
+
+    const { container } = render(
+      <BuildProvider mode="auto" config={{ timing: { taskWatchdogBufferMs: 200 } }}>
+        <MockFlock />
+        <Probe />
+        <Buildable section="cards-wd" order={1} type="draw" expectedMs={200}>
+          <div>
+            <Buildable section="cards-wd" order={2} type="fade" expectedMs={200}>
+              <div>Child A</div>
+            </Buildable>
+          </div>
+        </Buildable>
+      </BuildProvider>,
+    );
+
+    const els = container.querySelectorAll("[data-build-id]");
+    els.forEach((el) => mockRect(el, { top: 100, bottom: 240 }));
+
+    act(() => {
+      api.triggerSectionBuild("cards-wd");
+    });
+
+    expect(enqueued.length).toBe(1);
+
+    // Claim parent draw, then let watchdog time out without calling onReveal()
+    await act(async () => {
+      enqueued[0]?.onClaim();
+      vi.advanceTimersByTime(450);
+      await Promise.resolve();
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(10);
+    });
+
+    // Parent revealed via watchdog AND child A was dispatched instead of being orphaned
+    expect(els[0]!.getAttribute("data-build-revealed")).toBe("true");
+    expect(enqueued.length).toBe(2);
+    expect(api.activeSections.has("cards-wd")).toBe(true);
+
+    vi.useRealTimers();
+  });
 });
