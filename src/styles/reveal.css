@@ -1,0 +1,14 @@
+/* Optional helper stylesheet for websites using `mode="reveal"` circle wipe */
+[data-build-revealing="true"] [data-build-reveal-root="true"],
+[data-build-reveal-root="true"][data-build-revealing="true"] {
+  -webkit-mask-image: radial-gradient(
+    circle var(--reveal-r, 0px) at 50% 50%,
+    #000 calc(100% - var(--reveal-feather, 72px)),
+    transparent 100%
+  );
+  mask-image: radial-gradient(
+    circle var(--reveal-r, 0px) at 50% 50%,
+    #000 calc(100% - var(--reveal-feather, 72px)),
+    transparent 100%
+  );
+}
