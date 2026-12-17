@@ -8,7 +8,7 @@ Instead of turning your app into a separate showcase, drop these modules into an
 
 ## Key Features
 
-- **Multi-cursor Figma-style fleet (`CursorFlock`)**: Single `requestAnimationFrame` `<canvas>` overlay (DPR capped at `2`), frame-rate independent physics (`dt`-normalized across 60Hz / 120Hz / 144Hz monitors), quadratic Bezier flight arcs with tapered trails, click ripples, and 2-pass radial sparks without `ctx.shadowBlur`.
+- **Multi-cursor Figma-style fleet (`CursorFlock`)**: Pure white, contrast-outlined minimal pointers (label-free by default) on a single `requestAnimationFrame` `<canvas>` overlay (DPR capped at `2`), frame-rate independent physics (`dt`-normalized across 60Hz / 120Hz / 144Hz monitors), humanized Bezier flight arcs with natural arrival hesitation (`"thinking"` lag), randomized visible spot selection, click ripples, 2-pass radial sparks without `ctx.shadowBlur`, and a cohesive Boids flock exit sweeping off-screen once construction finishes.
 - **4 Distinct Construction Motions (`Buildable`)**:
   - `type`: Cursor morphs into an I-beam and tracks `[data-type-caret="true"]` live across wrapped lines while `TypeText` types character-by-character.
   - `draw`: Cursor drags a diagonal Figma selection marquee with corner handles and triggers container reveal at `40%` drag before staggering nested children (`160ms`).
@@ -144,7 +144,12 @@ Customize defaults directly in [`src/config/build.ts`](./src/config/build.ts) or
     cursors: {
       countDesktop: 4,
       countMobile: 2,
-      palette: ["#2563EB", "#EC4899", "#10B981", "#F59E0B"],
+      palette: ["#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF"],
+    },
+    movement: {
+      thinkingPauseMinMs: 75,
+      thinkingPauseMaxMs: 185,
+      randomizeTargets: true,
     },
     typewriter: {
       baseCharDelayMs: 24,

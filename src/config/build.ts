@@ -11,9 +11,11 @@ export interface BuildCursorsConfig {
   countMobile: number;
   /** Viewport width threshold (px) below which `countMobile` is used. */
   mobileBreakpointPx: number;
-  /** Figma-style multiplayer cursor color palette. */
+  /** Cursor fill palette (defaults to crisp pure white). */
   palette: readonly string[];
-  /** Optional collaborator role labels shown when labels are enabled. */
+  /** High-contrast outline stroke around white cursors so they stay sharp on light & dark UIs. */
+  outlineColor: string;
+  /** Optional collaborator role labels when `showLabels` is enabled on `<CursorFlock>`. */
   labels: readonly string[];
 }
 
@@ -63,6 +65,18 @@ export interface BuildMovementConfig {
   bezierBend: number;
   /** Orbit radius (px) for cursors idling around their perimeter sector anchors. */
   idleOrbitRadius: number;
+  /** Minimum human-like "thinking" hesitation (ms) upon reaching a target before acting. */
+  thinkingPauseMinMs: number;
+  /** Maximum human-like "thinking" hesitation (ms) upon reaching a target before acting. */
+  thinkingPauseMaxMs: number;
+  /** Subtle micro-drift amplitude (px) while hesitating on target. */
+  humanMicroDriftPx: number;
+  /** Randomize which visible queued targets the flock visits next when multiple are ready. */
+  randomizeTargets: boolean;
+  /** Duration (ms) cursors swirl together into a cohesive flock before exiting screen. */
+  flockGatherMs: number;
+  /** Preferred separation distance (px) between cursors during cohesive flock exit. */
+  flockSeparationPx: number;
 }
 
 export interface BuildConfig {
@@ -86,8 +100,9 @@ export const BUILD_CONFIG: BuildConfig = {
     countDesktop: 4,
     countMobile: 2,
     mobileBreakpointPx: 768,
-    palette: ["#2563EB", "#EC4899", "#10B981", "#F59E0B"],
-    labels: ["Layout", "Type", "Style", "Polish"],
+    palette: ["#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF"],
+    outlineColor: "rgba(15, 23, 42, 0.88)",
+    labels: ["", "", "", ""],
   },
   reveal: {
     contractDurationMs: 420,
@@ -97,8 +112,8 @@ export const BUILD_CONFIG: BuildConfig = {
     reducedMotionFadeMs: 180,
   },
   timing: {
-    hoverBeforeClickMs: 120,
-    rippleDurationMs: 460,
+    hoverBeforeClickMs: 110,
+    rippleDurationMs: 440,
     taskWatchdogBufferMs: 1500,
     childStaggerMs: 160,
     maxConcurrentBuilders: 2,
@@ -114,6 +129,12 @@ export const BUILD_CONFIG: BuildConfig = {
   movement: {
     bezierBend: 0.24,
     idleOrbitRadius: 18,
+    thinkingPauseMinMs: 75,
+    thinkingPauseMaxMs: 185,
+    humanMicroDriftPx: 2.2,
+    randomizeTargets: true,
+    flockGatherMs: 460,
+    flockSeparationPx: 36,
   },
 };
 

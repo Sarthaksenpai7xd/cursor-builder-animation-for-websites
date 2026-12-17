@@ -10,10 +10,13 @@ export type CursorState =
   | "bursting"
   | "idle"
   | "targeting"
+  | "thinking"
   | "selecting"
   | "typing"
   | "hovering"
-  | "clicking";
+  | "clicking"
+  | "flocking"
+  | "exiting";
 
 type CursorShape = "arrow" | "pointer" | "ibeam";
 
@@ -30,6 +33,7 @@ interface InternalTask extends CursorTask {
 interface CursorAgent {
   id: number;
   color: string;
+  outlineColor: string;
   label: string;
   x: number;
   y: number;
@@ -47,8 +51,10 @@ interface CursorAgent {
   lastBounds: DOMRect | null;
   travelProgress: number;
   travelDurationMs: number;
+  bendAmount: number;
   bendSign: number;
   stateElapsedMs: number;
+  thinkingDurationMs: number;
   dragProgress: number;
   dragRevealed: boolean;
   dragAlpha: number;
@@ -59,6 +65,7 @@ interface ClickRipple {
   x: number;
   y: number;
   color: string;
+  outlineColor: string;
   elapsedMs: number;
   durationMs: number;
   maxRadius: number;
@@ -75,12 +82,26 @@ interface SparkDot {
   maxLifeMs: number;
 }
 
+interface FlockExitState {
+  phase: "none" | "settle" | "flocking" | "exiting" | "exited";
+  elapsedMs: number;
+  exitAngle: number;
+  swirlSign: number;
+  swirlTargetX: number;
+  swirlTargetY: number;
+}
+
 const FRAME_MS_60HZ = 16.6667;
 const MAX_CONCURRENT = 2;
 const QUEUE_POLL_INTERVAL_MS = 140;
+const EXIT_SETTLE_MS = 220;
 
 function damp(rate60: number, dtRatio: number): number {
   return 1 - Math.pow(1 - rate60, dtRatio);
+}
+
+function randRange(min: number, max: number): number {
+  return min + Math.random() * Math.max(0, max - min);
 }
 
 function easeOutCubic(t: number): number {
@@ -90,6 +111,12 @@ function easeOutCubic(t: number): number {
 
 function easeInOutCubic(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function easeHumanApproach(t: number): number {
+  // Smooth fast glide that settles with slightly longer human deceleration
+  const inv = 1 - t;
+  return 1 - inv * inv * inv * (1 + t * 0.15);
 }
 
 function drawRoundedRectPath(
@@ -119,6 +146,7 @@ function drawArrowGlyph(
   x: number,
   y: number,
   color: string,
+  outlineColor: string,
   scale: number,
   label: string,
   showLabel: boolean,
@@ -127,20 +155,20 @@ function drawArrowGlyph(
   ctx.translate(x, y);
   ctx.scale(scale, scale);
 
-  // Subtle offset shadow without expensive ctx.shadowBlur
+  // Subtle offset drop shadow without expensive ctx.shadowBlur
   ctx.beginPath();
-  ctx.moveTo(1.5, 2);
-  ctx.lineTo(1.5, 19);
-  ctx.lineTo(6.3, 14.8);
-  ctx.lineTo(9.4, 21.6);
-  ctx.lineTo(11.8, 20.5);
-  ctx.lineTo(8.7, 13.7);
-  ctx.lineTo(15, 13.5);
+  ctx.moveTo(1.5, 2.2);
+  ctx.lineTo(1.5, 19.2);
+  ctx.lineTo(6.3, 15.0);
+  ctx.lineTo(9.4, 21.8);
+  ctx.lineTo(11.8, 20.7);
+  ctx.lineTo(8.7, 13.9);
+  ctx.lineTo(15.0, 13.7);
   ctx.closePath();
-  ctx.fillStyle = "rgba(15, 23, 42, 0.22)";
+  ctx.fillStyle = "rgba(15, 23, 42, 0.24)";
   ctx.fill();
 
-  // Main Figma-style pointer arrow
+  // Crisp pure white Figma-style pointer arrow with contrast outline
   ctx.beginPath();
   ctx.moveTo(0, 0);
   ctx.lineTo(0, 17);
@@ -153,9 +181,9 @@ function drawArrowGlyph(
 
   ctx.fillStyle = color;
   ctx.fill();
-  ctx.lineWidth = 1.6;
+  ctx.lineWidth = 1.5;
   ctx.lineJoin = "round";
-  ctx.strokeStyle = "#FFFFFF";
+  ctx.strokeStyle = outlineColor;
   ctx.stroke();
 
   if (showLabel && label) {
@@ -170,10 +198,10 @@ function drawArrowGlyph(
     ctx.fillStyle = color;
     ctx.fill();
     ctx.lineWidth = 1;
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.strokeStyle = outlineColor;
     ctx.stroke();
 
-    ctx.fillStyle = "#FFFFFF";
+    ctx.fillStyle = outlineColor;
     ctx.textBaseline = "middle";
     ctx.fillText(label, pillX + 5, pillY + pillH * 0.5 + 0.5);
   }
@@ -186,6 +214,7 @@ function drawPointerHandGlyph(
   x: number,
   y: number,
   color: string,
+  outlineColor: string,
   scale: number,
 ): void {
   ctx.save();
@@ -211,15 +240,15 @@ function drawPointerHandGlyph(
   };
 
   traceHand(1.2, 1.8);
-  ctx.fillStyle = "rgba(15, 23, 42, 0.22)";
+  ctx.fillStyle = "rgba(15, 23, 42, 0.24)";
   ctx.fill();
 
   traceHand(0, 0);
   ctx.fillStyle = color;
   ctx.fill();
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.45;
   ctx.lineJoin = "round";
-  ctx.strokeStyle = "#FFFFFF";
+  ctx.strokeStyle = outlineColor;
   ctx.stroke();
 
   ctx.restore();
@@ -230,6 +259,7 @@ function drawIBeamGlyph(
   x: number,
   y: number,
   color: string,
+  outlineColor: string,
   scale: number,
 ): void {
   ctx.save();
@@ -252,7 +282,7 @@ function drawIBeamGlyph(
   ctx.lineCap = "round";
   traceBeam();
   ctx.lineWidth = 3.8;
-  ctx.strokeStyle = "#FFFFFF";
+  ctx.strokeStyle = outlineColor;
   ctx.stroke();
 
   traceBeam();
@@ -263,9 +293,13 @@ function drawIBeamGlyph(
   ctx.restore();
 }
 
-function getCursorShape(state: CursorState): CursorShape {
-  if (state === "typing") return "ibeam";
-  if (state === "hovering" || state === "clicking") return "pointer";
+function getCursorShape(cursor: CursorAgent): CursorShape {
+  if (cursor.state === "typing") return "ibeam";
+  if (cursor.state === "hovering" || cursor.state === "clicking") return "pointer";
+  if (cursor.state === "thinking" && cursor.task) {
+    if (cursor.task.type === "type") return "ibeam";
+    if (cursor.task.type !== "draw") return "pointer";
+  }
   return "arrow";
 }
 
@@ -275,6 +309,7 @@ function createAgent(
   vw: number,
   vh: number,
   palette: readonly string[],
+  outlineColor: string,
   labels: readonly string[],
   initialState: CursorState,
 ): CursorAgent {
@@ -286,7 +321,8 @@ function createAgent(
 
   return {
     id,
-    color: palette[id % palette.length] ?? "#2563EB",
+    color: palette[id % palette.length] ?? "#FFFFFF",
+    outlineColor,
     label: labels[id % labels.length] ?? "",
     x,
     y,
@@ -304,8 +340,10 @@ function createAgent(
     lastBounds: null,
     travelProgress: 0,
     travelDurationMs: 320,
+    bendAmount: 0.24,
     bendSign: id % 2 === 0 ? 1 : -1,
     stateElapsedMs: 0,
+    thinkingDurationMs: 110,
     dragProgress: 0,
     dragRevealed: false,
     dragAlpha: 1,
@@ -316,12 +354,12 @@ function createAgent(
 export interface CursorFlockProps {
   /**
    * Keeps cursors faded out (`alpha: 0`) and pauses rAF once invisible.
-   * Useful for quiet sections, open modals, or hiding after build completion.
+   * Useful for quiet sections, open modals, or hiding dynamically.
    */
   dormant?: boolean;
-  /** Automatically fade cursors out once `state === "done"`. Default `false`. */
+  /** Automatically fade cursors out in place when `state === "done"` instead of flock exit. Default `false`. */
   hideWhenDone?: boolean;
-  /** Renders subtle Figma-style pill labels beside each cursor. Default `true`. */
+  /** Renders optional pill labels beside each cursor (off by default for clean minimal pointers). */
   showLabels?: boolean;
   /** Updates `--reveal-r` and `--reveal-feather` CSS variables during `"revealing"`. Default `true`. */
   enableRevealWipe?: boolean;
@@ -336,7 +374,7 @@ export interface CursorFlockProps {
 export function CursorFlock({
   dormant = false,
   hideWhenDone = false,
-  showLabels = true,
+  showLabels = false,
   enableRevealWipe = true,
   revealTargetRef,
   zIndex = 9999,
@@ -362,6 +400,15 @@ export function CursorFlock({
   const queuePollAccRef = useRef<number>(0);
   const revealElapsedRef = useRef<number>(0);
   const revealFinishedRef = useRef<boolean>(false);
+
+  const flockExitRef = useRef<FlockExitState>({
+    phase: "none",
+    elapsedMs: 0,
+    exitAngle: -Math.PI * 0.22,
+    swirlSign: 1,
+    swirlTargetX: 0,
+    swirlTargetY: 0,
+  });
 
   const userPointerRef = useRef<{ x: number; y: number; active: boolean }>({
     x: -9999,
@@ -420,21 +467,62 @@ export function CursorFlock({
     [getRevealRoot],
   );
 
+  const beginFlockExit = useCallback(() => {
+    if (flockExitRef.current.phase !== "none") return;
+
+    const { vw, vh } = viewportRef.current;
+    const cursors = cursorsRef.current;
+    if (cursors.length === 0) {
+      flockExitRef.current.phase = "exited";
+      return;
+    }
+
+    // Pick a sweeping edge exit angle (diagonals across upper-right, upper-left, lower-right, right-up)
+    const candidateAngles = [-0.42, -Math.PI + 0.42, -0.22, -Math.PI + 0.22, 0.35];
+    const exitAngle =
+      candidateAngles[Math.floor(Math.random() * candidateAngles.length)] ?? -0.42;
+
+    let meanX = 0;
+    let meanY = 0;
+    for (let i = 0; i < cursors.length; i += 1) {
+      const c = cursors[i];
+      if (!c) continue;
+      meanX += c.x;
+      meanY += c.y;
+    }
+    meanX /= cursors.length;
+    meanY /= cursors.length;
+
+    // Curve staging centroid gently toward screen center/exit arc before accelerating out
+    const swirlTargetX = meanX * 0.45 + vw * 0.5 * 0.55 + Math.cos(exitAngle) * 70;
+    const swirlTargetY = meanY * 0.45 + vh * 0.46 * 0.55 + Math.sin(exitAngle) * 70;
+
+    flockExitRef.current = {
+      phase: "settle",
+      elapsedMs: 0,
+      exitAngle,
+      swirlSign: Math.random() < 0.5 ? 1 : -1,
+      swirlTargetX,
+      swirlTargetY,
+    };
+  }, []);
+
   const assignTargetToCursor = useCallback(() => {
     if (dormantRef.current) return;
     if (buildStateRef.current !== "building") return;
 
     const cursors = cursorsRef.current;
     const queue = taskQueueRef.current;
+    const cfg = configRef.current;
     const maxConcurrent = Math.min(
-      configRef.current.timing.maxConcurrentBuilders || MAX_CONCURRENT,
+      cfg.timing.maxConcurrentBuilders || MAX_CONCURRENT,
       cursors.length,
     );
 
     // Ensure no cursor remains stranded in preclick once building has started
     for (let i = 0; i < cursors.length; i += 1) {
       const c = cursors[i];
-      if (c && c.state === "preclick") {
+      if (c && (c.state === "preclick" || c.state === "flocking" || c.state === "exiting")) {
         c.state = "idle";
       }
     }
@@ -445,6 +533,7 @@ export function CursorFlock({
       if (
         c &&
         (c.state === "targeting" ||
+          c.state === "thinking" ||
           c.state === "selecting" ||
           c.state === "typing" ||
           c.state === "hovering" ||
@@ -454,38 +543,48 @@ export function CursorFlock({
       }
     }
 
-    if (activeCount >= maxConcurrent || queue.length === 0) return;
-
-    for (let qIdx = 0; qIdx < queue.length && activeCount < maxConcurrent; ) {
-      const task = queue[qIdx];
-      if (!task) {
-        qIdx += 1;
-        continue;
-      }
-
-      const targetPos = task.getTargetPos();
-      if (!targetPos) {
-        // Off-viewport: leave queued until scrolled into view
-        qIdx += 1;
-        continue;
-      }
-
-      // Pick nearest idle cursor
-      let bestCursor: CursorAgent | null = null;
-      let bestDist = Infinity;
-      for (let i = 0; i < cursors.length; i += 1) {
-        const c = cursors[i];
-        if (!c || c.state !== "idle") continue;
-        const d = Math.hypot(targetPos.x - c.x, targetPos.y - c.y);
-        if (d < bestDist) {
-          bestDist = d;
-          bestCursor = c;
+    while (activeCount < maxConcurrent && queue.length > 0) {
+      const eligibleIndices: number[] = [];
+      for (let i = 0; i < queue.length; i += 1) {
+        const task = queue[i];
+        if (task && task.getTargetPos() !== null) {
+          eligibleIndices.push(i);
         }
       }
 
-      if (!bestCursor) break;
+      if (eligibleIndices.length === 0) break;
 
-      queue.splice(qIdx, 1);
+      // Pick randomly across visible eligible targets so the flock builds organically across spots
+      const chosenQueueIdx = cfg.movement.randomizeTargets
+        ? eligibleIndices[Math.floor(Math.random() * eligibleIndices.length)]!
+        : eligibleIndices[0]!;
+
+      const task = queue[chosenQueueIdx];
+      if (!task) break;
+
+      const targetPos = task.getTargetPos();
+      if (!targetPos) break;
+
+      // Collect idle cursors sorted by distance, picking among the closest 2 for natural variety
+      const idleCandidates: Array<{ cursor: CursorAgent; dist: number }> = [];
+      for (let i = 0; i < cursors.length; i += 1) {
+        const c = cursors[i];
+        if (!c || c.state !== "idle") continue;
+        idleCandidates.push({
+          cursor: c,
+          dist: Math.hypot(targetPos.x - c.x, targetPos.y - c.y),
+        });
+      }
+
+      if (idleCandidates.length === 0) break;
+
+      idleCandidates.sort((a, b) => a.dist - b.dist);
+      const poolSize = cfg.movement.randomizeTargets ? Math.min(2, idleCandidates.length) : 1;
+      const chosen = idleCandidates[Math.floor(Math.random() * poolSize)]!;
+      const bestCursor = chosen.cursor;
+      const bestDist = chosen.dist;
+
+      queue.splice(chosenQueueIdx, 1);
 
       bestCursor.task = task;
       bestCursor.state = "targeting";
@@ -493,9 +592,15 @@ export function CursorFlock({
       bestCursor.targetPos = targetPos;
       bestCursor.lastBounds = task.getBounds();
       bestCursor.travelProgress = 0;
-      bestCursor.travelDurationMs = Math.max(220, Math.min(480, 170 + bestDist * 0.34));
-      bestCursor.bendSign = bestCursor.id % 2 === 0 ? 1 : -1;
+      bestCursor.travelDurationMs =
+        Math.max(210, Math.min(480, 175 + bestDist * 0.33)) * randRange(0.88, 1.16);
+      bestCursor.bendAmount = cfg.movement.bezierBend * randRange(0.65, 1.3);
+      bestCursor.bendSign = Math.random() < 0.5 ? 1 : -1;
       bestCursor.stateElapsedMs = 0;
+      bestCursor.thinkingDurationMs = randRange(
+        cfg.movement.thinkingPauseMinMs,
+        cfg.movement.thinkingPauseMaxMs,
+      );
       bestCursor.dragProgress = 0;
       bestCursor.dragRevealed = false;
       bestCursor.dragAlpha = 1;
@@ -516,10 +621,28 @@ export function CursorFlock({
   }, []);
 
   const syncCursorCount = useCallback(() => {
+    // Do not respawn idle cursors on resize once flock exit has begun or finished
+    if (
+      flockExitRef.current.phase === "flocking" ||
+      flockExitRef.current.phase === "exiting" ||
+      flockExitRef.current.phase === "exited"
+    ) {
+      return;
+    }
+
     const { vw, vh } = viewportRef.current;
     const cfg = configRef.current.cursors;
     const desiredCount = vw < cfg.mobileBreakpointPx ? cfg.countMobile : cfg.countDesktop;
     const current = cursorsRef.current;
+
+    // Keep palette & outline synced with current config
+    for (let i = 0; i < current.length; i += 1) {
+      const c = current[i];
+      if (!c) continue;
+      c.color = cfg.palette[i % cfg.palette.length] ?? "#FFFFFF";
+      c.outlineColor = cfg.outlineColor;
+      c.label = cfg.labels[i % cfg.labels.length] ?? "";
+    }
 
     if (current.length === desiredCount) return;
 
@@ -533,11 +656,19 @@ export function CursorFlock({
     if (current.length < desiredCount) {
       for (let i = current.length; i < desiredCount; i += 1) {
         current.push(
-          createAgent(i, desiredCount, vw, vh, cfg.palette, cfg.labels, defaultState),
+          createAgent(
+            i,
+            desiredCount,
+            vw,
+            vh,
+            cfg.palette,
+            cfg.outlineColor,
+            cfg.labels,
+            defaultState,
+          ),
         );
       }
     } else {
-      // Remove idle cursors from the end first so active builders aren't interrupted
       while (current.length > desiredCount) {
         let removeIdx = -1;
         for (let i = current.length - 1; i >= 0; i -= 1) {
@@ -595,7 +726,7 @@ export function CursorFlock({
       const ripples = ripplesRef.current;
       const sparks = sparksRef.current;
 
-      // 1. Handle optional initial reveal wipe progression
+      // 1. Optional initial radial reveal wipe
       if (buildStateRef.current === "revealing" && !revealFinishedRef.current) {
         revealElapsedRef.current += dt;
         const maxR = Math.hypot(vw * 0.5, vh * 0.5) + cfg.reveal.featherPx;
@@ -620,28 +751,125 @@ export function CursorFlock({
         assignTargetToCursor();
       }
 
-      // 3. Update every cursor state with dt-normalized physics
+      // 3. Manage cohesive Flock & Exit choreography when build completes
+      const exitState = flockExitRef.current;
+      if (buildStateRef.current === "done" && !isDormant) {
+        if (exitState.phase === "none") {
+          beginFlockExit();
+        } else if (exitState.phase === "settle") {
+          exitState.elapsedMs += dt;
+          const allIdle = cursors.every((c) => c.state === "idle" || c.state === "preclick");
+          if (allIdle && exitState.elapsedMs >= EXIT_SETTLE_MS) {
+            exitState.phase = "flocking";
+            exitState.elapsedMs = 0;
+            for (let i = 0; i < cursors.length; i += 1) {
+              const c = cursors[i];
+              if (!c) continue;
+              c.state = "flocking";
+              c.task = null;
+            }
+          }
+        } else if (exitState.phase === "flocking") {
+          exitState.elapsedMs += dt;
+          if (exitState.elapsedMs >= cfg.movement.flockGatherMs) {
+            exitState.phase = "exiting";
+            exitState.elapsedMs = 0;
+            for (let i = 0; i < cursors.length; i += 1) {
+              const c = cursors[i];
+              if (c) {
+                c.state = "exiting";
+              }
+            }
+          }
+        } else if (exitState.phase === "exiting") {
+          exitState.elapsedMs += dt;
+        }
+      }
+
+      // Compute active builder centroid & Boids flock stats once per frame
+      let activeCenterX = vw * 0.5;
+      let activeCenterY = vh * 0.5;
+      let activeBuilderCount = 0;
+      let flockMeanX = 0;
+      let flockMeanY = 0;
+      let flockMeanVx = 0;
+      let flockMeanVy = 0;
+
+      for (let i = 0; i < cursors.length; i += 1) {
+        const c = cursors[i];
+        if (!c) continue;
+        flockMeanX += c.x;
+        flockMeanY += c.y;
+        flockMeanVx += c.vx;
+        flockMeanVy += c.vy;
+
+        if (
+          c.state === "targeting" ||
+          c.state === "thinking" ||
+          c.state === "selecting" ||
+          c.state === "typing" ||
+          c.state === "hovering" ||
+          c.state === "clicking"
+        ) {
+          if (activeBuilderCount === 0) {
+            activeCenterX = 0;
+            activeCenterY = 0;
+          }
+          activeCenterX += c.x;
+          activeCenterY += c.y;
+          activeBuilderCount += 1;
+        }
+      }
+
+      if (cursors.length > 0) {
+        flockMeanX /= cursors.length;
+        flockMeanY /= cursors.length;
+        flockMeanVx /= cursors.length;
+        flockMeanVy /= cursors.length;
+      }
+      if (activeBuilderCount > 0) {
+        activeCenterX /= activeBuilderCount;
+        activeCenterY /= activeBuilderCount;
+      }
+
+      // 4. Update every cursor state with dt-normalized physics
       const cx = vw * 0.5;
       const cy = vh * 0.5;
-      const alphaTarget = isDormant ? 0 : 1;
-      const alphaRate = isDormant ? 0.14 : 0.16;
 
       for (let i = 0; i < cursors.length; i += 1) {
         const c = cursors[i];
         if (!c) continue;
 
-        c.alpha += (alphaTarget - c.alpha) * damp(alphaRate, dtRatio);
-        if (isDormant && c.alpha < 0.002) {
-          c.alpha = 0;
+        if (c.state === "exiting") {
+          // Stay solid white across screen, fading only once sweeping past the viewport boundary
+          const pastEdgeDist = Math.max(
+            -c.x,
+            c.x - vw,
+            -c.y,
+            c.y - vh,
+          );
+          const alphaTarget = pastEdgeDist > 10 ? Math.max(0, 1 - (pastEdgeDist - 10) / 90) : 1;
+          c.alpha += (alphaTarget - c.alpha) * damp(0.24, dtRatio);
+          if ((c.alpha < 0.002 && pastEdgeDist > 90) || pastEdgeDist > 220) {
+            c.alpha = 0;
+          }
+        } else {
+          const alphaTarget = isDormant ? 0 : 1;
+          const alphaRate = isDormant ? 0.14 : 0.18;
+          c.alpha += (alphaTarget - c.alpha) * damp(alphaRate, dtRatio);
+          if (isDormant && c.alpha < 0.002) {
+            c.alpha = 0;
+          }
         }
 
         c.scale += (1 - c.scale) * damp(0.22, dtRatio);
 
         // Fade trail segments monotonically
+        const trailDecayMs = c.state === "flocking" || c.state === "exiting" ? 310 : 210;
         for (let t = c.trail.length - 1; t >= 0; t -= 1) {
           const pt = c.trail[t];
           if (!pt) continue;
-          pt.life -= dt / 210;
+          pt.life -= dt / trailDecayMs;
           if (pt.life <= 0) {
             c.trail.splice(t, 1);
           }
@@ -686,17 +914,27 @@ export function CursorFlock({
 
           case "idle": {
             const t = totalTimeRef.current * 0.0012 + c.orbitPhase;
-            const anchorX =
+            const baseAnchorX =
               cx +
-              Math.cos(c.sectorAngle) * (vw * 0.36) +
+              Math.cos(c.sectorAngle) * (vw * 0.34) +
               Math.cos(t) * cfg.movement.idleOrbitRadius;
-            const anchorY =
+            const baseAnchorY =
               cy +
-              Math.sin(c.sectorAngle) * (vh * 0.34) +
+              Math.sin(c.sectorAngle) * (vh * 0.32) +
               Math.sin(t * 0.85) * cfg.movement.idleOrbitRadius * 0.7;
 
-            let fx = (anchorX - c.x) * 0.018;
-            let fy = (anchorY - c.y) * 0.018;
+            // Bias idle teammates subtly toward active construction neighborhood
+            const anchorX =
+              activeBuilderCount > 0
+                ? baseAnchorX * 0.72 + activeCenterX * 0.28
+                : baseAnchorX;
+            const anchorY =
+              activeBuilderCount > 0
+                ? baseAnchorY * 0.72 + activeCenterY * 0.28
+                : baseAnchorY;
+
+            let fx = (anchorX - c.x) * 0.02;
+            let fy = (anchorY - c.y) * 0.02;
 
             // Soft repulsion from user pointer
             if (userPointerRef.current.active) {
@@ -716,7 +954,9 @@ export function CursorFlock({
               const other = cursors[j];
               if (!other) continue;
               const isOtherActive =
-                other.state !== "idle" && other.state !== "preclick" && other.state !== "bursting";
+                other.state !== "idle" &&
+                other.state !== "preclick" &&
+                other.state !== "bursting";
               const radius = isOtherActive ? 130 : 88;
               const dx = c.x - other.x;
               const dy = c.y - other.y;
@@ -755,7 +995,7 @@ export function CursorFlock({
               1,
               c.travelProgress + dt / Math.max(1, c.travelDurationMs),
             );
-            const u = easeInOutCubic(c.travelProgress);
+            const u = easeHumanApproach(c.travelProgress);
 
             const sx = c.startPos.x;
             const sy = c.startPos.y;
@@ -766,8 +1006,8 @@ export function CursorFlock({
             const dist = Math.hypot(dx, dy);
             const nx = dist > 1 ? -dy / dist : 0;
             const ny = dist > 1 ? dx / dist : 0;
-            const ctrlX = (sx + tx) * 0.5 + nx * dist * cfg.movement.bezierBend * c.bendSign;
-            const ctrlY = (sy + ty) * 0.5 + ny * dist * cfg.movement.bezierBend * c.bendSign;
+            const ctrlX = (sx + tx) * 0.5 + nx * dist * c.bendAmount * c.bendSign;
+            const ctrlY = (sy + ty) * 0.5 + ny * dist * c.bendAmount * c.bendSign;
 
             const oneMinusU = 1 - u;
             c.x = oneMinusU * oneMinusU * sx + 2 * oneMinusU * u * ctrlX + u * u * tx;
@@ -777,6 +1017,47 @@ export function CursorFlock({
             if (c.trail.length > 16) c.trail.shift();
 
             if (c.travelProgress >= 1) {
+              c.stateElapsedMs = 0;
+              // Enter human "thinking" micro-hesitation before interacting
+              if (c.thinkingDurationMs > 0) {
+                c.state = "thinking";
+              } else if (task.type === "draw") {
+                c.state = "selecting";
+                c.dragProgress = 0;
+                c.dragRevealed = false;
+                c.dragAlpha = 1;
+              } else if (task.type === "type") {
+                c.state = "typing";
+                task.onReveal();
+              } else {
+                c.state = "hovering";
+              }
+            }
+            break;
+          }
+
+          case "thinking": {
+            const task = c.task;
+            if (!task) {
+              c.state = "idle";
+              break;
+            }
+
+            const liveTarget = task.getTargetPos();
+            if (liveTarget) {
+              c.targetPos = liveTarget;
+            }
+
+            c.stateElapsedMs += dt;
+            const driftAmp = cfg.movement.humanMicroDriftPx;
+            const phase = totalTimeRef.current * 0.012 + c.orbitPhase;
+            const goalX = c.targetPos.x + Math.sin(phase) * driftAmp;
+            const goalY = c.targetPos.y + Math.cos(phase * 0.78) * driftAmp * 0.75;
+
+            c.x += (goalX - c.x) * damp(0.28, dtRatio);
+            c.y += (goalY - c.y) * damp(0.28, dtRatio);
+
+            if (c.stateElapsedMs >= c.thinkingDurationMs) {
               c.stateElapsedMs = 0;
               if (task.type === "draw") {
                 c.state = "selecting";
@@ -806,7 +1087,7 @@ export function CursorFlock({
             }
 
             if (c.dragProgress < 1) {
-              c.dragProgress = Math.min(1, c.dragProgress + dt / 400);
+              c.dragProgress = Math.min(1, c.dragProgress + dt / 410);
 
               if (!c.dragRevealed && c.dragProgress >= cfg.timing.drawTriggerProgress) {
                 c.dragRevealed = true;
@@ -814,7 +1095,7 @@ export function CursorFlock({
               }
 
               if (bounds) {
-                const eased = easeOutCubic(c.dragProgress);
+                const eased = easeInOutCubic(c.dragProgress);
                 const dragX = bounds.left + bounds.width * eased;
                 const dragY = bounds.top + bounds.height * eased;
                 c.x += (dragX - c.x) * damp(0.55, dtRatio);
@@ -899,6 +1180,7 @@ export function CursorFlock({
                 x: c.x,
                 y: c.y,
                 color: c.color,
+                outlineColor: c.outlineColor,
                 elapsedMs: 0,
                 durationMs: cfg.timing.rippleDurationMs,
                 maxRadius: 28,
@@ -913,7 +1195,7 @@ export function CursorFlock({
                   y: c.y,
                   vx: Math.cos(ang) * speed,
                   vy: Math.sin(ang) * speed,
-                  r: 1.6 + Math.random() * 1.1,
+                  r: 1.5 + Math.random() * 1.0,
                   color: c.color,
                   life: 1,
                   maxLifeMs: 280 + Math.random() * 140,
@@ -930,10 +1212,114 @@ export function CursorFlock({
             }
             break;
           }
+
+          case "flocking": {
+            // Boids gathering phase: cohesion + separation + swirling arc before launching offscreen
+            const gatherP = Math.min(
+              1,
+              flockExitRef.current.elapsedMs / Math.max(1, cfg.movement.flockGatherMs),
+            );
+            const sepDist = cfg.movement.flockSeparationPx;
+            const sepX = { x: 0, y: 0 };
+
+            for (let j = 0; j < cursors.length; j += 1) {
+              if (i === j) continue;
+              const other = cursors[j];
+              if (!other) continue;
+              const dx = c.x - other.x;
+              const dy = c.y - other.y;
+              const d = Math.hypot(dx, dy);
+              if (d > 0.5 && d < sepDist) {
+                const push = ((sepDist - d) / sepDist) * 1.9;
+                sepX.x += (dx / d) * push;
+                sepX.y += (dy / d) * push;
+              }
+            }
+
+            const cohX = (flockMeanX - c.x) * 0.045;
+            const cohY = (flockMeanY - c.y) * 0.045;
+            const alignX = (flockMeanVx - c.vx) * 0.08;
+            const alignY = (flockMeanVy - c.vy) * 0.08;
+
+            // Gentle swirling curve into exit direction
+            const swirlDx = flockExitRef.current.swirlTargetX - c.x;
+            const swirlDy = flockExitRef.current.swirlTargetY - c.y;
+            const swirlLen = Math.max(1, Math.hypot(swirlDx, swirlDy));
+            const tangX = (-swirlDy / swirlLen) * flockExitRef.current.swirlSign;
+            const tangY = (swirlDx / swirlLen) * flockExitRef.current.swirlSign;
+
+            const exitThrust = gatherP * 0.85;
+            const dirX = Math.cos(flockExitRef.current.exitAngle);
+            const dirY = Math.sin(flockExitRef.current.exitAngle);
+
+            const ax =
+              cohX +
+              sepX.x +
+              alignX +
+              (swirlDx / swirlLen) * 0.7 +
+              tangX * 1.4 * (1 - gatherP) +
+              dirX * exitThrust;
+            const ay =
+              cohY +
+              sepX.y +
+              alignY +
+              (swirlDy / swirlLen) * 0.7 +
+              tangY * 1.4 * (1 - gatherP) +
+              dirY * exitThrust;
+
+            c.vx = (c.vx + ax * dtRatio) * Math.pow(0.92, dtRatio);
+            c.vy = (c.vy + ay * dtRatio) * Math.pow(0.92, dtRatio);
+            c.x += c.vx * dtRatio;
+            c.y += c.vy * dtRatio;
+
+            c.trail.push({ x: c.x, y: c.y, life: 1 });
+            if (c.trail.length > 22) c.trail.shift();
+            break;
+          }
+
+          case "exiting": {
+            // Sweeping raven-flock flight off the edge of the screen with separation + flutter
+            const sepDist = cfg.movement.flockSeparationPx * 0.85;
+            let sepFx = 0;
+            let sepFy = 0;
+
+            for (let j = 0; j < cursors.length; j += 1) {
+              if (i === j) continue;
+              const other = cursors[j];
+              if (!other) continue;
+              const dx = c.x - other.x;
+              const dy = c.y - other.y;
+              const d = Math.hypot(dx, dy);
+              if (d > 0.5 && d < sepDist) {
+                const push = ((sepDist - d) / sepDist) * 1.2;
+                sepFx += (dx / d) * push;
+                sepFy += (dy / d) * push;
+              }
+            }
+
+            const fanOffset = (i - (cursors.length - 1) * 0.5) * 0.1;
+            const angle = flockExitRef.current.exitAngle + fanOffset;
+            const dirX = Math.cos(angle);
+            const dirY = Math.sin(angle);
+            const perpX = -dirY;
+            const perpY = dirX;
+
+            const flutter = Math.sin(totalTimeRef.current * 0.0085 + c.orbitPhase) * 0.42;
+            const accel = 1.05 + (i % 3) * 0.14;
+
+            c.vx = (c.vx + (dirX * accel + perpX * flutter + sepFx) * dtRatio) * Math.pow(0.96, dtRatio);
+            c.vy = (c.vy + (dirY * accel + perpY * flutter + sepFy) * dtRatio) * Math.pow(0.96, dtRatio);
+            c.x += c.vx * dtRatio;
+            c.y += c.vy * dtRatio;
+
+            c.trail.push({ x: c.x, y: c.y, life: 1 });
+            if (c.trail.length > 24) c.trail.shift();
+            break;
+          }
         }
       }
 
-      // 4. Update ripples & spark particles (dt-normalized)
+      // 5. Update ripples & spark particles (dt-normalized)
       for (let i = ripples.length - 1; i >= 0; i -= 1) {
         const r = ripples[i];
         if (!r) continue;
@@ -957,10 +1343,10 @@ export function CursorFlock({
         }
       }
 
-      // 5. Render frame
+      // 6. Render frame
       ctx.clearRect(0, 0, vw, vh);
 
-      // Draw selection marquees beneath cursors
+      // Draw selection marquees beneath cursors (dual-stroke crisp on dark & light websites)
       for (let i = 0; i < cursors.length; i += 1) {
         const c = cursors[i];
         if (!c || c.state !== "selecting" || !c.lastBounds || c.alpha <= 0.01) continue;
@@ -972,13 +1358,19 @@ export function CursorFlock({
         const boxAlpha = c.alpha * c.dragAlpha;
 
         ctx.save();
-        ctx.globalAlpha = boxAlpha * 0.09;
+        ctx.globalAlpha = boxAlpha * 0.08;
         ctx.fillStyle = c.color;
         ctx.fillRect(b.left, b.top, w, h);
 
-        ctx.globalAlpha = boxAlpha * 0.85;
+        // Outer hairline contrast stroke + crisp white inner stroke
+        ctx.globalAlpha = boxAlpha * 0.35;
+        ctx.strokeStyle = c.outlineColor;
+        ctx.lineWidth = 3;
+        ctx.strokeRect(b.left, b.top, w, h);
+
+        ctx.globalAlpha = boxAlpha * 0.9;
         ctx.strokeStyle = c.color;
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.4;
         ctx.strokeRect(b.left, b.top, w, h);
 
         // Corner resize handles
@@ -992,10 +1384,10 @@ export function CursorFlock({
         for (let k = 0; k < corners.length; k += 1) {
           const corner = corners[k];
           if (!corner) continue;
-          ctx.fillStyle = "#FFFFFF";
+          ctx.fillStyle = c.color;
           ctx.fillRect(corner[0] - hs * 0.5, corner[1] - hs * 0.5, hs, hs);
-          ctx.strokeStyle = c.color;
-          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = c.outlineColor;
+          ctx.lineWidth = 1.3;
           ctx.strokeRect(corner[0] - hs * 0.5, corner[1] - hs * 0.5, hs, hs);
         }
         ctx.restore();
@@ -1008,9 +1400,16 @@ export function CursorFlock({
         const p = easeOutCubic(Math.min(1, r.elapsedMs / Math.max(1, r.durationMs)));
         const radius = 4 + (r.maxRadius - 4) * p;
         ctx.save();
-        ctx.globalAlpha = (1 - p) * 0.72;
+        ctx.globalAlpha = (1 - p) * 0.25;
+        ctx.strokeStyle = r.outlineColor;
+        ctx.lineWidth = Math.max(1.2, 3.4 * (1 - p));
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, radius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.globalAlpha = (1 - p) * 0.78;
         ctx.strokeStyle = r.color;
-        ctx.lineWidth = Math.max(0.75, 2.2 * (1 - p));
+        ctx.lineWidth = Math.max(0.75, 2.0 * (1 - p));
         ctx.beginPath();
         ctx.arc(r.x, r.y, radius, 0, Math.PI * 2);
         ctx.stroke();
@@ -1023,7 +1422,7 @@ export function CursorFlock({
         for (let i = 0; i < sparks.length; i += 1) {
           const s = sparks[i];
           if (!s) continue;
-          ctx.globalAlpha = Math.max(0, s.life) * 0.28;
+          ctx.globalAlpha = Math.max(0, s.life) * 0.26;
           ctx.fillStyle = s.color;
           ctx.beginPath();
           ctx.arc(s.x, s.y, s.r * 2.2, 0, Math.PI * 2);
@@ -1041,7 +1440,7 @@ export function CursorFlock({
         ctx.restore();
       }
 
-      // Draw tapered motion trails & cursors
+      // Draw tapered motion trails & white cursors
       for (let i = 0; i < cursors.length; i += 1) {
         const c = cursors[i];
         if (!c || c.alpha <= 0.01) continue;
@@ -1051,9 +1450,9 @@ export function CursorFlock({
           const glowR = cfg.reveal.pointerGlowPx;
           const grad = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, glowR);
           grad.addColorStop(0, c.color);
-          grad.addColorStop(1, "rgba(0,0,0,0)");
+          grad.addColorStop(1, "rgba(255,255,255,0)");
           ctx.save();
-          ctx.globalAlpha = c.alpha * 0.16;
+          ctx.globalAlpha = c.alpha * 0.14;
           ctx.fillStyle = grad;
           ctx.beginPath();
           ctx.arc(c.x, c.y, glowR, 0, Math.PI * 2);
@@ -1066,12 +1465,13 @@ export function CursorFlock({
           ctx.save();
           ctx.lineCap = "round";
           ctx.strokeStyle = c.color;
+          const trailIntensity = c.state === "flocking" || c.state === "exiting" ? 0.55 : 0.4;
           for (let t = 1; t < c.trail.length; t += 1) {
             const p0 = c.trail[t - 1];
             const p1 = c.trail[t];
             if (!p0 || !p1) continue;
             const frac = t / c.trail.length;
-            ctx.globalAlpha = c.alpha * Math.max(0, p1.life) * frac * 0.42;
+            ctx.globalAlpha = c.alpha * Math.max(0, p1.life) * frac * trailIntensity;
             ctx.lineWidth = 0.6 + frac * 2.4;
             ctx.beginPath();
             ctx.moveTo(p0.x, p0.y);
@@ -1083,28 +1483,50 @@ export function CursorFlock({
 
         ctx.save();
         ctx.globalAlpha = c.alpha;
-        const shape = getCursorShape(c.state);
+        const shape = getCursorShape(c);
         if (shape === "ibeam") {
-          drawIBeamGlyph(ctx, c.x, c.y, c.color, c.scale);
+          drawIBeamGlyph(ctx, c.x, c.y, c.color, c.outlineColor, c.scale);
         } else if (shape === "pointer") {
-          drawPointerHandGlyph(ctx, c.x, c.y, c.color, c.scale);
+          drawPointerHandGlyph(ctx, c.x, c.y, c.color, c.outlineColor, c.scale);
         } else {
           drawArrowGlyph(
             ctx,
             c.x,
             c.y,
             c.color,
+            c.outlineColor,
             c.scale,
             c.label,
-            showLabelsRef.current && c.state !== "preclick" && c.state !== "revealing",
+            showLabelsRef.current &&
+              c.state !== "preclick" &&
+              c.state !== "revealing" &&
+              c.state !== "flocking" &&
+              c.state !== "exiting",
           );
         }
         ctx.restore();
       }
 
-      // 6. Pause rAF when dormant and all cursors/effects have completely faded out
+      // 7. Pause rAF when dormant OR once all exiting cursors have cleared the screen
       const anyVisible = cursors.some((c) => c.alpha > 0.002);
-      if (isDormant && !anyVisible && ripples.length === 0 && sparks.length === 0) {
+      const allExitedScreen =
+        flockExitRef.current.phase === "exiting" &&
+        cursors.every(
+          (c) =>
+            c.alpha <= 0.002 &&
+            (c.x < -30 || c.x > vw + 30 || c.y < -30 || c.y > vh + 30),
+        );
+
+      if (allExitedScreen) {
+        flockExitRef.current.phase = "exited";
+      }
+
+      if (
+        (isDormant || flockExitRef.current.phase === "exited") &&
+        !anyVisible &&
+        ripples.length === 0 &&
+        sparks.length === 0
+      ) {
         ctx.clearRect(0, 0, vw, vh);
         rafIdRef.current = null;
         lastTsRef.current = 0;
@@ -1113,7 +1535,7 @@ export function CursorFlock({
 
       rafIdRef.current = requestAnimationFrame(stepFrame);
     },
-    [applyRevealCss, assignTargetToCursor],
+    [applyRevealCss, assignTargetToCursor, beginFlockExit],
   );
 
   const ensureLoopRunning = useCallback(() => {
@@ -1124,7 +1546,7 @@ export function CursorFlock({
 
     const anyVisible = cursorsRef.current.some((c) => c.alpha > 0.002);
     if (
-      dormantRef.current &&
+      (dormantRef.current || flockExitRef.current.phase === "exited") &&
       !anyVisible &&
       ripplesRef.current.length === 0 &&
       sparksRef.current.length === 0
@@ -1140,6 +1562,15 @@ export function CursorFlock({
   useEffect(() => {
     return registerFlock({
       enqueueTasks: (tasks: CursorTask[]) => {
+        if (flockExitRef.current.phase !== "none") {
+          flockExitRef.current.phase = "none";
+          for (const c of cursorsRef.current) {
+            if (c.state === "flocking" || c.state === "exiting") {
+              c.state = "idle";
+            }
+          }
+        }
+
         for (const task of tasks) {
           if (taskQueueRef.current.some((t) => t.id === task.id)) continue;
           if (cursorsRef.current.some((c) => c.task?.id === task.id)) continue;
@@ -1208,6 +1639,7 @@ export function CursorFlock({
     const cursors = cursorsRef.current;
 
     if (buildState === "revealing" && prev !== "revealing") {
+      flockExitRef.current.phase = "none";
       revealElapsedRef.current = 0;
       revealFinishedRef.current = false;
       for (const c of cursors) {
@@ -1216,8 +1648,8 @@ export function CursorFlock({
       }
       ensureLoopRunning();
     } else if (buildState === "building") {
+      flockExitRef.current.phase = "none";
       if (prev === "revealing") {
-        // Radial outward burst from center toward perimeter sector anchors
         const { vw, vh } = viewportRef.current;
         for (const c of cursors) {
           const tx = vw * 0.5 + Math.cos(c.sectorAngle) * (vw * 0.34);
@@ -1231,9 +1663,8 @@ export function CursorFlock({
           c.stateElapsedMs = 0;
         }
       } else {
-        // Direct idle -> building transition: flip any preclick cursors to idle immediately
         for (const c of cursors) {
-          if (c.state === "preclick") {
+          if (c.state === "preclick" || c.state === "flocking" || c.state === "exiting") {
             c.state = "idle";
           }
         }
@@ -1241,18 +1672,41 @@ export function CursorFlock({
       assignTargetToCursor();
       ensureLoopRunning();
     } else if (buildState === "idle") {
+      flockExitRef.current.phase = "none";
       revealElapsedRef.current = 0;
       revealFinishedRef.current = false;
       applyRevealCss(null, null, false);
-      for (const c of cursors) {
+      const { vw, vh } = viewportRef.current;
+      const cfgC = configRef.current.cursors;
+      for (let i = 0; i < cursors.length; i += 1) {
+        const c = cursors[i];
+        if (!c) continue;
+        const fresh = createAgent(
+          i,
+          cursors.length,
+          vw,
+          vh,
+          cfgC.palette,
+          cfgC.outlineColor,
+          cfgC.labels,
+          "preclick",
+        );
+        c.x = fresh.x;
+        c.y = fresh.y;
+        c.vx = 0;
+        c.vy = 0;
+        c.trail = [];
         c.task = null;
         c.state = "preclick";
       }
       ensureLoopRunning();
     } else if (buildState === "done") {
+      if (!dormantRef.current) {
+        beginFlockExit();
+      }
       ensureLoopRunning();
     }
-  }, [applyRevealCss, assignTargetToCursor, buildState, ensureLoopRunning]);
+  }, [applyRevealCss, assignTargetToCursor, beginFlockExit, buildState, ensureLoopRunning]);
 
   // Wake loop when dormant flips false or hideWhenDone activates
   useEffect(() => {
@@ -1353,8 +1807,8 @@ export function CursorFlock({
       style={{
         position: "fixed",
         inset: 0,
-        width: "100vw",
-        height: "100vh",
+        width: "100%",
+        height: "100%",
         pointerEvents: "none",
         zIndex,
         ...style,

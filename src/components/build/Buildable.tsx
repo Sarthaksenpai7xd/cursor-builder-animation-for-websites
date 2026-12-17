@@ -26,7 +26,7 @@ const DEFAULT_EXPECTED_MS: Record<BuildType, number> = {
 };
 
 const TRANSITION_DURATION_MS: Record<BuildType, number> = {
-  type: 200,
+  type: 0,
   draw: 280,
   fade: 320,
   scale: 300,
@@ -269,19 +269,24 @@ export function Buildable({
     }
 
     const hasTransform = !reduced && Boolean(HIDDEN_TRANSFORM[type]);
-    const transition = hasTransform
-      ? `opacity ${duration}ms ${REVEAL_EASING}, transform ${duration}ms ${REVEAL_EASING}`
-      : `opacity ${duration}ms ease-out`;
+    const isSpanInline = Component === "span" && hasTransform;
+    const transition =
+      duration <= 0
+        ? undefined
+        : hasTransform
+          ? `opacity ${duration}ms ${REVEAL_EASING}, transform ${duration}ms ${REVEAL_EASING}`
+          : `opacity ${duration}ms ease-out`;
 
     return {
       ...style,
+      ...(isSpanInline ? { display: "inline-block" } : {}),
       opacity: 1,
       ...(hasTransform
         ? { transform: type === "fade" ? "translate3d(0, 0, 0)" : "scale(1)" }
         : {}),
-      transition,
+      ...(transition ? { transition } : {}),
     };
-  }, [buildCtx?.config.reveal.reducedMotionFadeMs, buildCtx?.reducedMotion, isVisible, settled, style, type]);
+  }, [Component, buildCtx?.config.reveal.reducedMotionFadeMs, buildCtx?.reducedMotion, isVisible, settled, style, type]);
 
   const contextValue = useMemo<BuildableContextValue>(
     () => ({

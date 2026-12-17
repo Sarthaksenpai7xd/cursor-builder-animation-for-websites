@@ -44,6 +44,9 @@ describe("BUILD_CONFIG & mergeBuildConfig", () => {
     expect(BUILD_CONFIG.cursors.countDesktop).toBe(4);
     expect(BUILD_CONFIG.cursors.countMobile).toBe(2);
     expect(BUILD_CONFIG.cursors.palette.length).toBeGreaterThanOrEqual(4);
+    expect(BUILD_CONFIG.cursors.palette.every((c) => c === "#FFFFFF")).toBe(true);
+    expect(BUILD_CONFIG.movement.thinkingPauseMinMs).toBeGreaterThan(0);
+    expect(BUILD_CONFIG.movement.randomizeTargets).toBe(true);
 
     const custom = mergeBuildConfig({
       cursors: { countDesktop: 3 },
@@ -561,7 +564,7 @@ describe("CursorFlock canvas physics & lifecycle", () => {
     });
 
     // Run frames to complete the first 3 visible targets (max 2 concurrent at a time)
-    for (let i = 0; i < 80 && rafQueue.length > 0; i += 1) {
+    for (let i = 0; i < 120 && rafQueue.length > 0; i += 1) {
       t += 40;
       const cb = rafQueue.shift()!;
       act(() => {
@@ -581,7 +584,7 @@ describe("CursorFlock canvas physics & lifecycle", () => {
       window.dispatchEvent(new Event("scroll"));
     });
 
-    for (let i = 0; i < 60 && rafQueue.length > 0; i += 1) {
+    for (let i = 0; i < 90 && rafQueue.length > 0; i += 1) {
       t += 40;
       const cb = rafQueue.shift()!;
       act(() => {
@@ -591,6 +594,16 @@ describe("CursorFlock canvas physics & lifecycle", () => {
 
     expect(els[3]!.getAttribute("data-build-revealed")).toBe("true");
     expect(api.state).toBe("done");
+
+    // After reaching done, the flock gathers and exits off-screen, pausing rAF cleanly
+    for (let i = 0; i < 160 && rafQueue.length > 0; i += 1) {
+      t += 45;
+      const cb = rafQueue.shift()!;
+      act(() => {
+        cb(t);
+      });
+    }
+    expect(rafQueue.length).toBe(0);
   });
 
   it("recovers overdue watchdogs on visibilitychange and completes type tasks with TypeText", async () => {
@@ -631,8 +644,8 @@ describe("CursorFlock canvas physics & lifecycle", () => {
       api.triggerSectionBuild("copy");
     });
 
-    // Advance enough rAF frames for cursor to fly, reveal, and TypeText to type "Hi!"
-    for (let i = 0; i < 60 && rafQueue.length > 0; i += 1) {
+    // Advance enough rAF frames for cursor to fly, pause briefly ("thinking"), reveal, and type "Hi!"
+    for (let i = 0; i < 100 && rafQueue.length > 0; i += 1) {
       perfNow += 40;
       const cb = rafQueue.shift()!;
       await act(async () => {
@@ -768,5 +781,89 @@ describe("CursorFlock canvas physics & lifecycle", () => {
     expect(api.activeSections.has("cards-wd")).toBe(true);
 
     vi.useRealTimers();
+  });
+
+  it("renders label-free white cursors by default and applies thinking pause before revealing", () => {
+    const fillTextSpy = vi.fn();
+    const originalGetContext = HTMLCanvasElement.prototype.getContext;
+    Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+      configurable: true,
+      value: function (...args: unknown[]) {
+        const ctx = originalGetContext.apply(this, args as [contextId: "2d"]);
+        if (ctx) {
+          (ctx as unknown as { fillText: typeof fillTextSpy }).fillText = fillTextSpy;
+        }
+        return ctx;
+      },
+    });
+
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    let api!: ReturnType<typeof useBuild>;
+    function Probe() {
+      api = useBuild();
+      return null;
+    }
+
+    const { container } = render(
+      <BuildProvider
+        mode="auto"
+        config={{
+          movement: { thinkingPauseMinMs: 250, thinkingPauseMaxMs: 250 },
+        }}
+      >
+        <Probe />
+        <CursorFlock />
+        <Buildable section="think" order={1} type="fade">
+          <div>Item 1</div>
+        </Buildable>
+        <Buildable section="think" order={2} type="fade">
+          <div>Item 2</div>
+        </Buildable>
+      </BuildProvider>,
+    );
+
+    const els = container.querySelectorAll("[data-build-id]");
+    mockRect(els[0]!, { top: 100, bottom: 160, left: 100, width: 120 });
+    mockRect(els[1]!, { top: 200, bottom: 260, left: 400, width: 120 });
+
+    act(() => {
+      api.triggerSectionBuild("think");
+    });
+
+    // Advance only ~160ms: cursors haven't cleared travel + 250ms thinking lag yet
+    let t = 0;
+    for (let i = 0; i < 4 && rafQueue.length > 0; i += 1) {
+      t += 40;
+      const cb = rafQueue.shift()!;
+      act(() => {
+        cb(t);
+      });
+    }
+    expect(els[0]!.getAttribute("data-build-revealed")).toBe("false");
+    expect(els[1]!.getAttribute("data-build-revealed")).toBe("false");
+
+    // Advance enough frames to complete travel + thinking + hover + click
+    for (let i = 0; i < 60 && rafQueue.length > 0; i += 1) {
+      t += 45;
+      const cb = rafQueue.shift()!;
+      act(() => {
+        cb(t);
+      });
+    }
+
+    expect(els[0]!.getAttribute("data-build-revealed")).toBe("true");
+    expect(els[1]!.getAttribute("data-build-revealed")).toBe("true");
+    expect(fillTextSpy).not.toHaveBeenCalled();
+
+    Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+      configurable: true,
+      value: originalGetContext,
+    });
   });
 });
