@@ -119,6 +119,33 @@ function easeHumanApproach(t: number): number {
   return 1 - inv * inv * inv * (1 + t * 0.15);
 }
 
+function computeSeparationForce(
+  cursors: readonly CursorAgent[],
+  selfIndex: number,
+  minDistance: number,
+  strength: number,
+): TargetPoint {
+  const self = cursors[selfIndex];
+  if (!self) return { x: 0, y: 0 };
+
+  let fx = 0;
+  let fy = 0;
+  for (let j = 0; j < cursors.length; j += 1) {
+    if (j === selfIndex) continue;
+    const other = cursors[j];
+    if (!other) continue;
+    const dx = self.x - other.x;
+    const dy = self.y - other.y;
+    const d = Math.hypot(dx, dy);
+    if (d > 0.5 && d < minDistance) {
+      const push = ((minDistance - d) / minDistance) * strength;
+      fx += (dx / d) * push;
+      fy += (dy / d) * push;
+    }
+  }
+  return { x: fx, y: fy };
+}
+
 function drawRoundedRectPath(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -1219,22 +1246,12 @@ export function CursorFlock({
               1,
               flockExitRef.current.elapsedMs / Math.max(1, cfg.movement.flockGatherMs),
             );
-            const sepDist = cfg.movement.flockSeparationPx;
-            const sepX = { x: 0, y: 0 };
-
-            for (let j = 0; j < cursors.length; j += 1) {
-              if (i === j) continue;
-              const other = cursors[j];
-              if (!other) continue;
-              const dx = c.x - other.x;
-              const dy = c.y - other.y;
-              const d = Math.hypot(dx, dy);
-              if (d > 0.5 && d < sepDist) {
-                const push = ((sepDist - d) / sepDist) * 1.9;
-                sepX.x += (dx / d) * push;
-                sepX.y += (dy / d) * push;
-              }
-            }
+            const sep = computeSeparationForce(
+              cursors,
+              i,
+              cfg.movement.flockSeparationPx,
+              1.9,
+            );
 
             const cohX = (flockMeanX - c.x) * 0.045;
             const cohY = (flockMeanY - c.y) * 0.045;
@@ -1254,14 +1271,14 @@ export function CursorFlock({
 
             const ax =
               cohX +
-              sepX.x +
+              sep.x +
               alignX +
               (swirlDx / swirlLen) * 0.7 +
               tangX * 1.4 * (1 - gatherP) +
               dirX * exitThrust;
             const ay =
               cohY +
-              sepX.y +
+              sep.y +
               alignY +
               (swirlDy / swirlLen) * 0.7 +
               tangY * 1.4 * (1 - gatherP) +
@@ -1279,23 +1296,12 @@ export function CursorFlock({
 
           case "exiting": {
             // Sweeping raven-flock flight off the edge of the screen with separation + flutter
-            const sepDist = cfg.movement.flockSeparationPx * 0.85;
-            let sepFx = 0;
-            let sepFy = 0;
-
-            for (let j = 0; j < cursors.length; j += 1) {
-              if (i === j) continue;
-              const other = cursors[j];
-              if (!other) continue;
-              const dx = c.x - other.x;
-              const dy = c.y - other.y;
-              const d = Math.hypot(dx, dy);
-              if (d > 0.5 && d < sepDist) {
-                const push = ((sepDist - d) / sepDist) * 1.2;
-                sepFx += (dx / d) * push;
-                sepFy += (dy / d) * push;
-              }
-            }
+            const sep = computeSeparationForce(
+              cursors,
+              i,
+              cfg.movement.flockSeparationPx * 0.85,
+              1.2,
+            );
 
             const fanOffset = (i - (cursors.length - 1) * 0.5) * 0.1;
             const angle = flockExitRef.current.exitAngle + fanOffset;
@@ -1307,8 +1313,8 @@ export function CursorFlock({
             const flutter = Math.sin(totalTimeRef.current * 0.0085 + c.orbitPhase) * 0.42;
             const accel = 1.05 + (i % 3) * 0.14;
 
-            c.vx = (c.vx + (dirX * accel + perpX * flutter + sepFx) * dtRatio) * Math.pow(0.96, dtRatio);
-            c.vy = (c.vy + (dirY * accel + perpY * flutter + sepFy) * dtRatio) * Math.pow(0.96, dtRatio);
+            c.vx = (c.vx + (dirX * accel + perpX * flutter + sep.x) * dtRatio) * Math.pow(0.96, dtRatio);
+            c.vy = (c.vy + (dirY * accel + perpY * flutter + sep.y) * dtRatio) * Math.pow(0.96, dtRatio);
             c.x += c.vx * dtRatio;
             c.y += c.vy * dtRatio;
 

@@ -102,7 +102,7 @@ export const BUILD_CONFIG: BuildConfig = {
     mobileBreakpointPx: 768,
     palette: ["#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF"],
     outlineColor: "rgba(15, 23, 42, 0.88)",
-    labels: ["", "", "", ""],
+    labels: [],
   },
   reveal: {
     contractDurationMs: 420,

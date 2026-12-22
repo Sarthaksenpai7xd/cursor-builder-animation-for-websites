@@ -233,6 +233,30 @@ export function TypeText({
     />
   );
 
+  const renderCharRange = (
+    chars: string[],
+    startIndex: number,
+    transition?: string,
+  ) =>
+    chars.map((ch, offset) => {
+      const idx = startIndex + offset;
+      const isRevealed = idx < revealedCount;
+      return (
+        <React.Fragment key={idx}>
+          {showCaret && idx === 0 && revealedCount === 0 ? caretNode : null}
+          <span
+            style={{
+              opacity: isRevealed ? 1 : 0,
+              ...(transition ? { transition } : {}),
+            }}
+          >
+            {ch}
+          </span>
+          {showCaret && idx === revealedCount - 1 ? caretNode : null}
+        </React.Fragment>
+      );
+    });
+
   return (
     <Component className={className} style={style}>
       <span className="sr-only" style={SR_ONLY_STYLE}>
@@ -256,17 +280,7 @@ export function TypeText({
         if (segment.kind === "space") {
           return (
             <span key={segment.key} aria-hidden="true">
-              {segment.chars.map((ch, offset) => {
-                const idx = segment.startIndex + offset;
-                const isRevealed = idx < revealedCount;
-                return (
-                  <React.Fragment key={idx}>
-                    {showCaret && idx === 0 && revealedCount === 0 ? caretNode : null}
-                    <span style={{ opacity: isRevealed ? 1 : 0 }}>{ch}</span>
-                    {showCaret && idx === revealedCount - 1 ? caretNode : null}
-                  </React.Fragment>
-                );
-              })}
+              {renderCharRange(segment.chars, segment.startIndex)}
             </span>
           );
         }
@@ -278,24 +292,7 @@ export function TypeText({
             className="whitespace-nowrap"
             style={{ whiteSpace: "nowrap" }}
           >
-            {segment.chars.map((ch, offset) => {
-              const idx = segment.startIndex + offset;
-              const isRevealed = idx < revealedCount;
-              return (
-                <React.Fragment key={idx}>
-                  {showCaret && idx === 0 && revealedCount === 0 ? caretNode : null}
-                  <span
-                    style={{
-                      opacity: isRevealed ? 1 : 0,
-                      transition: charTransition,
-                    }}
-                  >
-                    {ch}
-                  </span>
-                  {showCaret && idx === revealedCount - 1 ? caretNode : null}
-                </React.Fragment>
-              );
-            })}
+            {renderCharRange(segment.chars, segment.startIndex, charTransition)}
           </span>
         );
       })}

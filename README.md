@@ -2,7 +2,7 @@
 
 A tiny flock of pure white Figma-style cursors that builds your website live in front of visitors, then bands together and flies off-screen once the page is ready.
 
-You do not need to rebuild your site around an animation framework. Copy a few TypeScript files into your existing React or Next.js project, wrap the sections and CTAs you want animated, and your normal markup stays completely intact underneath.
+You do not need to rebuild your site around an animation framework. Copy the `src/` files into your existing React or Next.js project, wrap the sections and CTAs you want animated, and your normal markup stays completely intact underneath.
 
 ## Why It Feels Different
 
@@ -18,17 +18,38 @@ A few things I made sure not to skimp on:
 
 ---
 
+## How to Use from GitHub
+
+### Option A: Copy `src/` directly into your project (Recommended)
+
+Clone the repository and copy `src/config/build.ts`, `src/hooks/useTypewriter.ts`, and `src/components/build/*` into your React or Next.js project:
+
+```bash
+git clone https://github.com/Sarthaksenpai7xd/cursor-builder-animation-for-websites.git
+```
+
+Every client file already includes `"use client";`, and `TypeText` plus `SkipButton` include inline fallback styles so they work with or without Tailwind CSS. If you use the optional radial circle wipe (`mode="reveal"`), also copy and import `src/styles/reveal.css`.
+
+### Option B: Install straight from GitHub
+
+```bash
+npm install github:Sarthaksenpai7xd/cursor-builder-animation-for-websites
+```
+
+If you are using Next.js App Router, add `"cursor-builder-animation"` to `transpilePackages` in `next.config.*` so Next compiles the TypeScript entry cleanly:
+
+```js
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  transpilePackages: ["cursor-builder-animation"],
+};
+```
+
+---
+
 ## Quick Start (3 Steps)
 
-### 1. Drop the files into your project
-
-Copy `src/config/build.ts`, `src/hooks/useTypewriter.ts`, and `src/components/build/*` into your React or Next.js codebase. Every client file already includes `"use client";`, and `TypeText` plus `SkipButton` carry inline fallback styles so they work with or without Tailwind CSS.
-
-If you plan to use the radial circle wipe (`mode="reveal"`), also import `src/styles/reveal.css` in your root layout.
-
-### 2. Mount `<BuildProvider>`, `<CursorFlock />`, and `<SkipButton />`
-
-Wrap your page or layout once:
+### 1. Wrap your page and mount `<CursorFlock />` + `<SkipButton />`
 
 ```tsx
 "use client";
@@ -40,7 +61,7 @@ import {
   Buildable,
   TypeText,
   SkipButton,
-} from "./src"; // or "@/components/build"
+} from "./src"; // or "cursor-builder-animation"
 
 export default function HomePage() {
   return (
@@ -72,7 +93,7 @@ export default function HomePage() {
 }
 ```
 
-### 3. Pick how elements get built
+### 2. Pick how elements get built
 
 | `type` prop | What the cursor does | Best used for |
 | :--- | :--- | :--- |
@@ -125,7 +146,7 @@ Wrap the outer CTA card in `type="draw"` and nest the copy and button inside it.
 
 ### Triggering a CTA section manually (tabs, modals, button clicks)
 
-If a CTA lives inside a tab panel or expands after user input, skip `<IOBuildSection>` and trigger that section yourself with `useBuild()`:
+If a CTA lives inside a tab panel or expands after user input while the page is building, skip `<IOBuildSection>` and trigger that section yourself with `useBuild()`:
 
 ```tsx
 const { triggerSectionBuild } = useBuild();
@@ -140,8 +161,6 @@ function openPricingTab() {
 
 - **Flock and fly off-screen (default):** Render `<CursorFlock />` with no extra props. Once every section finishes, the cursors gather into a loose flock and sweep off the edge of the screen.
 - **Fade out in place:** Pass `<CursorFlock hideWhenDone />` or `<CursorFlock dormant={inQuietSection} />` if you want cursors to quietly fade out where they are, or hide completely over specific views like modals.
-
-See [`examples/website-integration.tsx`](./examples/website-integration.tsx) for a complete runnable page structure.
 
 ---
 
@@ -182,7 +201,33 @@ Three startup modes are built in:
 
 ---
 
-## Repo Structure & Local Checks
+## Rules & Best Practices
+
+### Rules for using this in your website
+
+1. **Match `section` names cleanly.** Every `<Buildable section="...">` must live inside a matching `<IOBuildSection section="...">` (or be triggered manually with `triggerSectionBuild`). Do not split one logical section across mismatched names.
+2. **Keep `"use client";` intact in Next.js App Router.** `<BuildProvider>`, `<CursorFlock>`, and all build wrappers rely on browser APIs (`canvas`, `requestAnimationFrame`, `IntersectionObserver`). Import them inside client components or wrap your page body cleanly.
+3. **Never delete the `.sr-only` span in `TypeText`.** Removing it breaks screen readers and SEO crawlers while characters are still hidden at `opacity: 0`.
+4. **Do not put permanent `transform` on ancestors of dropdowns or popovers.** `<Buildable>` removes its own `transform` once settled so nested overlays work; avoid overriding `style={{ transform: ... }}` on settled containers.
+5. **Respect `prefers-reduced-motion` and keep `<SkipButton />` accessible.** Users should always be able to skip active build animations.
+
+### Rules for contributing to this repository
+
+1. **Zero new runtime dependencies.** Keep `package.json` `dependencies` empty; only React peer dependencies are allowed.
+2. **Keep frame rate smooth.** Never use `ctx.shadowBlur` inside `CursorFlock`, cap canvas DPR at `2`, and normalize every motion or decay calculation to `dt` (`dt <= 50ms`).
+3. **No demo websites, secrets, or machine-specific paths.** Never commit `.env` files, personal tokens, email addresses, local filesystem paths, or standalone landing-page apps.
+4. **Verify before pushing.** Every change must pass:
+
+```bash
+npm install
+npm run typecheck
+npm test
+npm run build
+```
+
+---
+
+## Repository Structure
 
 ```text
 src/
@@ -194,15 +239,13 @@ src/
 │   ├── Buildable.tsx                # Element wrapper (auto-clears transform once settled)
 │   ├── IOBuildSection.tsx           # IntersectionObserver section trigger
 │   ├── SkipButton.tsx               # Floating skip pill visible only while building
-│   └── TypeText.tsx                 # Zero-CLS typewriter component with live caret tracking
-└── styles/reveal.css                # Optional CSS mask helper for mode="reveal"
+│   ├── TypeText.tsx                 # Zero-CLS typewriter component with live caret tracking
+│   └── buildableContext.ts          # Shared internal context
+├── styles/reveal.css                # Optional CSS mask helper for mode="reveal"
+└── index.ts                         # Barrel exports
+tests/                               # Vitest + Testing Library suite
 ```
 
-Run the checks locally:
+## License
 
-```bash
-npm install
-npm run typecheck
-npm test
-npm run build
-```
+[MIT](./LICENSE)
