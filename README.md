@@ -1,62 +1,34 @@
 # Cursor Builder Animation
 
-A drop-in, zero-runtime-dependency **collaborative multi-cursor UI construction system** for React and Next.js websites.
+A tiny flock of pure white Figma-style cursors that builds your website live in front of visitors, then bands together and flies off-screen once the page is ready.
 
-Instead of turning your app into a separate showcase, drop these modules into any normal React/Next.js website and wrap your existing headings, cards, media, and CTAs so a small fleet of autonomous Figma-style cursors builds your page live on screen.
+You do not need to rebuild your site around an animation framework. Copy a few TypeScript files into your existing React or Next.js project, wrap the sections and CTAs you want animated, and your normal markup stays completely intact underneath.
 
----
+## Why It Feels Different
 
-## Key Features
+Most entrance animations just fade blocks up on scroll and call it a day. That gets boring fast. Here, four autonomous pointers (two on mobile) fly along curved Bezier paths, hesitate briefly like a human deciding where to click, drag selection marquees around cards, and morph into an I-beam to type out your headlines word by word.
 
-- **Multi-cursor Figma-style fleet (`CursorFlock`)**: Pure white, contrast-outlined minimal pointers (label-free by default) on a single `requestAnimationFrame` `<canvas>` overlay (DPR capped at `2`), frame-rate independent physics (`dt`-normalized across 60Hz / 120Hz / 144Hz monitors), humanized Bezier flight arcs with natural arrival hesitation (`"thinking"` lag), randomized visible spot selection, click ripples, 2-pass radial sparks without `ctx.shadowBlur`, and a cohesive Boids flock exit sweeping off-screen once construction finishes.
-- **4 Distinct Construction Motions (`Buildable`)**:
-  - `type`: Cursor morphs into an I-beam and tracks `[data-type-caret="true"]` live across wrapped lines while `TypeText` types character-by-character.
-  - `draw`: Cursor drags a diagonal Figma selection marquee with corner handles and triggers container reveal at `40%` drag before staggering nested children (`160ms`).
-  - `fade` & `scale`: Cursor hovers with a pointer hand (`hoverBeforeClickMs`), clicks with ripple + sparks, and reveals cleanly — then clears `transform` once settled so nested dropdowns/popovers aren't trapped in a CSS containing block.
-- **Viewport-aware & resilient (`IOBuildSection` + `BuildProvider`)**:
-  - Scroll-triggered via `IntersectionObserver` (gating out full-screen reveal/route transitions).
-  - Offscreen targets stay queued until scrolled into view, with `MAX_CONCURRENT = 2` active builders.
-  - Per-element watchdogs start only when claimed (`onClaim`), force-revealing stalled tasks and recovering cleanly on `visibilitychange`.
-  - Empty sections complete immediately so `SkipButton` never gets stuck.
-- **Accessible & SEO-friendly (`TypeText` + `prefers-reduced-motion`)**:
-  - Keeps full semantic text in the DOM (`className="sr-only"` + inline visually-hidden styles) while splitting visible words into `aria-hidden="true"` `whitespace-nowrap` groups for zero layout shift and zero mid-word wrapping.
-  - Respects `prefers-reduced-motion: reduce` automatically and hides cursors/rAF cleanly when `dormant` or `document.hidden`.
+A few things I made sure not to skimp on:
+
+- **Zero runtime dependencies.** Just React and a single `<canvas>` overlay running on one `requestAnimationFrame` loop.
+- **No SEO or screen-reader penalty.** `TypeText` keeps the full plain string inside an `sr-only` element from frame zero, so Google and screen readers never see half-typed gibberish or layout shift.
+- **Dropdowns still work inside animated cards.** Once a `<Buildable>` finishes animating, it strips its inline `transform` property so nested popovers, tooltips, and menus do not get trapped inside a CSS containing block.
+- **Frame-rate independent physics.** Movement, damping, and click sparks scale cleanly with `dt` so 60Hz, 120Hz, and 144Hz monitors match speed, and the loop pauses completely when the tab is hidden or the flock has exited.
+- **Respects `prefers-reduced-motion`.** Motion-sensitive visitors skip straight to the finished layout with no flying cursors.
 
 ---
 
-## Architecture & Files
+## Quick Start (3 Steps)
 
-```text
-src/
-├── config/
-│   └── build.ts                     # BUILD_CONFIG, mergeBuildConfig & TypeScript types
-├── hooks/
-│   └── useTypewriter.ts             # rAF typewriter engine with punctuation pauses & adaptive speed
-├── components/
-│   └── build/
-│       ├── BuildProvider.tsx        # Monotonic phase machine, registry, watchdogs & skip API
-│       ├── CursorFlock.tsx          # Canvas cursor fleet, Bezier paths, marquee drag, I-beam & ripples
-│       ├── Buildable.tsx            # Wrapper registering elements via React.useId()
-│       ├── IOBuildSection.tsx       # Viewport IntersectionObserver section trigger
-│       ├── SkipButton.tsx           # Floating skip pill shown while building/revealing
-│       ├── TypeText.tsx             # Accessible zero-CLS segmented typewriter text + caret
-│       └── buildableContext.ts      # Shared internal React context
-├── styles/
-│   └── reveal.css                   # Optional CSS mask helper for mode="reveal" circle wipe
-└── index.ts                         # Barrel exports
-```
+### 1. Drop the files into your project
 
----
+Copy `src/config/build.ts`, `src/hooks/useTypewriter.ts`, and `src/components/build/*` into your React or Next.js codebase. Every client file already includes `"use client";`, and `TypeText` plus `SkipButton` carry inline fallback styles so they work with or without Tailwind CSS.
 
-## Integrating Into Your Existing Website
+If you plan to use the radial circle wipe (`mode="reveal"`), also import `src/styles/reveal.css` in your root layout.
 
-### 1. Copy the files into your project
+### 2. Mount `<BuildProvider>`, `<CursorFlock />`, and `<SkipButton />`
 
-Copy the `src/` folders (`src/config/build.ts`, `src/hooks/useTypewriter.ts`, and `src/components/build/*`) into your React or Next.js codebase (works with or without Tailwind CSS, and includes `"use client";` directives for Next.js App Router).
-
-*(Optional)* If you want the initial radial circle wipe (`mode="reveal"`), also import `src/styles/reveal.css` into your root layout/globals CSS.
-
-### 2. Wrap your page and mount `<CursorFlock />` + `<SkipButton />`
+Wrap your page or layout once:
 
 ```tsx
 "use client";
@@ -68,74 +40,114 @@ import {
   Buildable,
   TypeText,
   SkipButton,
-  useBuild,
-} from "@/components/build"; // or "./src"
+} from "./src"; // or "@/components/build"
 
-function LandingShell() {
-  const { state } = useBuild();
-
-  return (
-    <div data-build-reveal-root="true">
-      {/* Fade cursors out once all visible sections finish */}
-      <CursorFlock dormant={state === "done"} />
-      <SkipButton />
-
-      <IOBuildSection section="hero">
-        <section>
-          <Buildable type="type" section="hero" order={1}>
-            <h1>
-              <TypeText text="Build faster with autonomous cursors." />
-            </h1>
-          </Buildable>
-
-          <Buildable type="fade" section="hero" order={2}>
-            <p>Drop-in animation layer for any normal React or Next.js site.</p>
-          </Buildable>
-
-          <Buildable type="scale" section="hero" order={3}>
-            <button type="button">Get Started</button>
-          </Buildable>
-        </section>
-      </IOBuildSection>
-
-      <IOBuildSection section="cards">
-        <section>
-          {/* Wrapping child Buildables inside a parent `draw` awaits parent reveal first,
-              then staggers children by 160ms */}
-          <Buildable type="draw" section="cards" order={1}>
-            <div className="card">
-              <Buildable type="type" section="cards" order={2}>
-                <h2>
-                  <TypeText text="Collaborative Feel" />
-                </h2>
-              </Buildable>
-              <Buildable type="fade" section="cards" order={3}>
-                <p>Zero layout shift, full SEO text preserved in DOM.</p>
-              </Buildable>
-            </div>
-          </Buildable>
-        </section>
-      </IOBuildSection>
-    </div>
-  );
-}
-
-export default function Page() {
+export default function HomePage() {
   return (
     <BuildProvider mode="auto">
-      <LandingShell />
+      <div data-build-reveal-root="true">
+        <CursorFlock />
+        <SkipButton />
+
+        <IOBuildSection section="hero">
+          <section>
+            <Buildable type="type" section="hero" order={1}>
+              <h1>
+                <TypeText text="Ship interfaces that feel alive." />
+              </h1>
+            </Buildable>
+
+            <Buildable type="fade" section="hero" order={2}>
+              <p>Keep your normal layout, styles, and components.</p>
+            </Buildable>
+
+            <Buildable type="scale" section="hero" order={3}>
+              <a href="#pricing">Get Started</a>
+            </Buildable>
+          </section>
+        </IOBuildSection>
+      </div>
     </BuildProvider>
   );
 }
 ```
 
-See [`examples/website-integration.tsx`](./examples/website-integration.tsx) for a complete reference snippet.
+### 3. Pick how elements get built
+
+| `type` prop | What the cursor does | Best used for |
+| :--- | :--- | :--- |
+| `"type"` | Morphs into an I-beam and tracks the live caret across wrapped lines | Headlines, hero titles, card titles with `<TypeText />` |
+| `"draw"` | Drags a diagonal Figma selection box and reveals at 40% drag before staggering children (`160ms`) | Feature cards, CTA banners, media frames |
+| `"scale"` | Hovers briefly with a pointing hand, clicks with a ripple and sparks, and pops the element in | Primary CTA buttons, badges, pills |
+| `"fade"` | Hovers, clicks, and smoothly fades the element up into place | Paragraphs, nav links, secondary buttons |
 
 ---
 
-## Configuration (`BUILD_CONFIG`)
+## Flexible Ways to Animate Your CTAs
 
-Customize defaults directly in [`src/config/build.ts`](./src/config/build.ts) or pass partial overrides via `<BuildProvider config={...}>`:
+Because every site handles calls to action differently, you can wire your CTAs in whichever style fits your layout.
+
+### Single button pop
+
+Wrap a button or link in `type="scale"` with a higher `order` so cursors build the headline first, pause a beat, and land on the button last:
+
+```tsx
+<Buildable type="scale" section="hero" order={3}>
+  <button type="button" onClick={handleSignup}>
+    Start Free Trial
+  </button>
+</Buildable>
+```
+
+### Full CTA banner (`draw` box + typed copy + clicked button)
+
+Wrap the outer CTA card in `type="draw"` and nest the copy and button inside it. The cursor draws the card container first, then the rest of the flock comes in `160ms` apart to type the heading and click the CTA button:
+
+```tsx
+<IOBuildSection section="bottom-cta">
+  <Buildable type="draw" section="bottom-cta" order={1}>
+    <div className="cta-banner">
+      <Buildable type="type" section="bottom-cta" order={2}>
+        <h2>
+          <TypeText text="Ready when you are." />
+        </h2>
+      </Buildable>
+
+      <Buildable type="scale" section="bottom-cta" order={3}>
+        <a href="/signup" className="cta-btn">
+          Launch Your Site
+        </a>
+      </Buildable>
+    </div>
+  </Buildable>
+</IOBuildSection>
+```
+
+### Triggering a CTA section manually (tabs, modals, button clicks)
+
+If a CTA lives inside a tab panel or expands after user input, skip `<IOBuildSection>` and trigger that section yourself with `useBuild()`:
+
+```tsx
+const { triggerSectionBuild } = useBuild();
+
+function openPricingTab() {
+  setTab("pricing");
+  triggerSectionBuild("pricing-cta");
+}
+```
+
+### Controlling what happens when building finishes
+
+- **Flock and fly off-screen (default):** Render `<CursorFlock />` with no extra props. Once every section finishes, the cursors gather into a loose flock and sweep off the edge of the screen.
+- **Fade out in place:** Pass `<CursorFlock hideWhenDone />` or `<CursorFlock dormant={inQuietSection} />` if you want cursors to quietly fade out where they are, or hide completely over specific views like modals.
+
+See [`examples/website-integration.tsx`](./examples/website-integration.tsx) for a complete runnable page structure.
+
+---
+
+## Tuning Behavior
+
+Pass partial overrides directly to `<BuildProvider config={...}>`, or edit defaults in [`src/config/build.ts`](./src/config/build.ts):
 
 ```tsx
 <BuildProvider
@@ -150,10 +162,11 @@ Customize defaults directly in [`src/config/build.ts`](./src/config/build.ts) or
       thinkingPauseMinMs: 75,
       thinkingPauseMaxMs: 185,
       randomizeTargets: true,
+      flockGatherMs: 460,
     },
     typewriter: {
-      baseCharDelayMs: 24,
-      punctuationPauseMs: 120,
+      baseCharDelayMs: 28,
+      punctuationPauseMs: 140,
     },
   }}
 >
@@ -161,17 +174,31 @@ Customize defaults directly in [`src/config/build.ts`](./src/config/build.ts) or
 </BuildProvider>
 ```
 
-### Build Modes (`BuildProvider`)
+Three startup modes are built in:
 
-| Mode | Behavior |
-| :--- | :--- |
-| `"auto"` *(default)* | Transitions directly `idle -> building` as soon as the first `<IOBuildSection>` enters the viewport. |
-| `"reveal"` | Contracts cursors inward and expands `--reveal-r` radially (`idle -> revealing -> building`). |
-| `"manual"` | Waits until `startReveal()` or `triggerSectionBuild(section)` is called programmatically. |
+- `"auto"` *(default)*: Starts in `"idle"` and jumps straight to `"building"` the moment the first `<IOBuildSection>` enters the screen.
+- `"reveal"`: Pulls the cursors inward, expands a radial `--reveal-r` mask across the page, then bursts outward to start building.
+- `"manual"`: Waits until you call `startReveal()` or `triggerSectionBuild(section)` yourself.
 
 ---
 
-## Development & Verification
+## Repo Structure & Local Checks
+
+```text
+src/
+├── config/build.ts                  # Config defaults and TypeScript types
+├── hooks/useTypewriter.ts           # rAF typewriter with punctuation pauses and adaptive speed
+├── components/build/
+│   ├── BuildProvider.tsx            # Phase machine, registry, watchdogs, and skip helpers
+│   ├── CursorFlock.tsx              # Canvas loop, Bezier flight, thinking lag, marquee, and flock exit
+│   ├── Buildable.tsx                # Element wrapper (auto-clears transform once settled)
+│   ├── IOBuildSection.tsx           # IntersectionObserver section trigger
+│   ├── SkipButton.tsx               # Floating skip pill visible only while building
+│   └── TypeText.tsx                 # Zero-CLS typewriter component with live caret tracking
+└── styles/reveal.css                # Optional CSS mask helper for mode="reveal"
+```
+
+Run the checks locally:
 
 ```bash
 npm install
@@ -179,12 +206,3 @@ npm run typecheck
 npm test
 npm run build
 ```
-
----
-
-## Roadmap & Upgrade Ideas
-
-- **Custom cursor SVG/theme presets**: Support custom cursor shapes (pen nib, frame tool, brand icons) and dark/light theme contrast rings.
-- **Per-session replay guard (`sessionStorage`)**: Option on `BuildProvider` so returning visitors on repeat page loads get instant static render while first-time visitors see the full build choreography.
-- **Audio / Web Audio micro-ticks**: Optional subtle mechanical key clicks and pop sounds muted by default behind user interaction.
-- **Framework wrappers**: Dedicated adapters for Astro islands, Remix route transitions, and vanilla Web Components (`<cursor-builder>`).

@@ -1,7 +1,7 @@
 {
   "name": "cursor-builder-animation",
   "version": "1.0.0",
-  "description": "Drop-in collaborative multi-cursor UI construction animation system for React and Next.js websites.",
+  "description": "A flock of autonomous white cursors that builds your React or Next.js page live as people scroll, then flies off-screen when done.",
   "keywords": [
     "react",
     "nextjs",
